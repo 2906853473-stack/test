@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>文件管理器</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: system-ui, sans-serif; background: #f0f2f5; color: #333; }
+header { background: #1677ff; color: #fff; padding: 14px 24px; display: flex; align-items: center; gap: 12px; }
+header h1 { font-size: 18px; font-weight: 600; }
+.toolbar { display: flex; gap: 8px; padding: 12px 24px; background: #fff; border-bottom: 1px solid #e8e8e8; flex-wrap: wrap; align-items: center; }
+.breadcrumb { flex: 1; display: flex; align-items: center; gap: 4px; font-size: 14px; flex-wrap: wrap; }
+.breadcrumb span { cursor: pointer; color: #1677ff; }
+.breadcrumb span:hover { text-decoration: underline; }
+.breadcrumb .sep { color: #999; }
+.breadcrumb .cur { color: #333; cursor: default; }
+button { padding: 6px 14px; border: 1px solid #d9d9d9; background: #fff; border-radius: 6px; cursor: pointer; font-size: 13px; display: flex; align-items: center; gap: 4px; }
+button:hover { border-color: #1677ff; color: #1677ff; }
+button.danger:hover { border-color: #ff4d4f; color: #ff4d4f; }
+#uploadInput { display: none; }
+.container { padding: 16px 24px; }
+table { width: 100%; background: #fff; border-radius: 8px; border-collapse: collapse; box-shadow: 0 1px 4px rgba(0,0,0,.06); }
+th { text-align: left; padding: 12px 16px; font-size: 13px; color: #888; border-bottom: 1px solid #f0f0f0; font-weight: 500; }
+td { padding: 10px 16px; font-size: 14px; border-bottom: 1px solid #f7f7f7; }
+tr:last-child td { border-bottom: none; }
+tr:hover td { background: #fafafa; }
+.name-cell { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.name-cell:hover .fname { color: #1677ff; text-decoration: underline; }
+.icon { font-size: 18px; }
+.actions { display: flex; gap: 6px; }
+.actions button { padding: 3px 10px; font-size: 12px; }
+.empty { text-align: center; padding: 60px; color: #aaa; font-size: 15px; }
+.modal-bg { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 100; align-items: center; justify-content: center; }
+.modal-bg.show { display: flex; }
+.modal { background: #fff; border-radius: 10px; padding: 24px; min-width: 320px; }
+.modal h3 { margin-bottom: 16px; font-size: 16px; }
+.modal input { width: 100%; padding: 8px 12px; border: 1px solid #d9d9d9; border-radius: 6px; font-size: 14px; outline: none; }
+.modal input:focus { border-color: #1677ff; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.btn-primary { background: #1677ff; color: #fff; border-color: #1677ff; }
+.btn-primary:hover { background: #0958d9; border-color: #0958d9; color: #fff; }
+.upload-progress { font-size: 13px; color: #1677ff; padding: 4px 0; }
+</style>
+</head>
+<body>
+<header>
+  <span style="font-size:22px">📁</span>
+  <h1>在线文件管理器</h1>
+</header>
+<div class="toolbar">
+  <div class="breadcrumb" id="breadcrumb"></div>
+  <button onclick="showMkdir()">📂 新建文件夹</button>
+  <button onclick="document.getElementById('uploadInput').click()">⬆️ 上传文件</button>
+  <input type="file" id="uploadInput" multiple onchange="uploadFiles(this.files)">
+  <span class="upload-progress" id="uploadProgress"></span>
+</div>
+<div class="container">
+  <table>
+    <thead><tr><th>名称</th><th>大小</th><th>修改时间</th><th>操作</th></tr></thead>
+    <tbody id="fileList"></tbody>
+  </table>
+</div>
+
+<!-- 新建文件夹 Modal -->
+<div class="modal-bg" id="mkdirModal">
+  <div class="modal">
+    <h3>新建文件夹</h3>
+    <input type="text" id="mkdirName" placeholder="文件夹名称" onkeydown="if(event.key==='Enter')confirmMkdir()">
+    <div class="modal-actions">
+      <button onclick="closeModal('mkdirModal')">取消</button>
+      <button class="btn-primary" onclick="confirmMkdir()">创建</button>
+    </div>
+  </div>
+</div>
+
+<!-- 重命名 Modal -->
+<div class="modal-bg" id="renameModal">
+  <div class="modal">
+    <h3>重命名</h3>
+    <input type="text" id="renameName" onkeydown="if(event.key==='Enter')confirmRename()">
+    <div class="modal-actions">
+      <button onclick="closeModal('renameModal')">取消</button>
+      <button class="btn-primary" onclick="confirmRename()">确定</button>
+    </div>
+  </div>
+</div>
+
+<script>
+let currentPath = '';
+
+function joinPath(...parts) {
+  return parts.filter(Boolean).join('/');
+}
+
+function formatSize(bytes, isDir) {
+  if (isDir) return '-';
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function formatDate(d) {
+  return new Date(d).toLocaleString('zh-CN');
+}
+
+async function loadFiles() {
+  const res = await fetch('/api/files?path=' + encodeURIComponent(currentPath));
+  const files = await res.json();
+  renderBreadcrumb();
+  const tbody = document.getElementById('fileList');
+  if (!files.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty">暂无文件</td></tr>';
+    return;
+  }
+  // 目录优先
+  files.sort((a, b) => b.isDir - a.isDir || a.name.localeCompare(b.name));
+  tbody.innerHTML = files.map(f => {
+    const icon = f.isDir ? '📁' : getIcon(f.name);
+    const filePath = joinPath(currentPath, f.name);
+    return `<tr>
+      <td><div class="name-cell" onclick="${f.isDir ? `enterDir('${f.name}')` : ''}">
+        <span class="icon">${icon}</span>
+        <span class="fname">${escHtml(f.name)}</span>
+      </div></td>
+      <td>${formatSize(f.size, f.isDir)}</td>
+      <td>${formatDate(f.mtime)}</td>
+      <td><div class="actions">
+        ${!f.isDir ? `<button onclick="downloadFile('${escAttr(filePath)}')">⬇️ 下载</button>` : ''}
+        <button onclick="showRename('${escAttr(f.name)}')">✏️ 重命名</button>
+        <button class="danger" onclick="deleteItem('${escAttr(filePath)}', '${escAttr(f.name)}')">🗑️ 删除</button>
+      </div></td>
+    </tr>`;
+  }).join('');
+}
+
+function getIcon(name) {
+  const ext = name.split('.').pop().toLowerCase();
+  const map = { jpg:'🖼️', jpeg:'🖼️', png:'🖼️', gif:'🖼️', svg:'🖼️', webp:'🖼️',
+    mp4:'🎬', mov:'🎬', avi:'🎬', mp3:'🎵', wav:'🎵',
+    pdf:'📄', doc:'📝', docx:'📝', xls:'📊', xlsx:'📊', ppt:'📋', pptx:'📋',
+    zip:'🗜️', rar:'🗜️', gz:'🗜️', tar:'🗜️',
+    js:'📜', ts:'📜', py:'🐍', html:'🌐', css:'🎨', json:'📋', md:'📖' };
+  return map[ext] || '📄';
+}
+
+function escHtml(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function escAttr(s) { return s.replace(/'/g,"\\'"); }
+
+function renderBreadcrumb() {
+  const parts = currentPath ? currentPath.split('/') : [];
+  let html = `<span onclick="navigate('')">🏠 根目录</span>`;
+  parts.forEach((p, i) => {
+    const path = parts.slice(0, i + 1).join('/');
+    html += `<span class="sep">/</span>`;
+    if (i === parts.length - 1) html += `<span class="cur">${escHtml(p)}</span>`;
+    else html += `<span onclick="navigate('${escAttr(path)}')">${escHtml(p)}</span>`;
+  });
+  document.getElementById('breadcrumb').innerHTML = html;
+}
+
+function navigate(path) { currentPath = path; loadFiles(); }
+function enterDir(name) { currentPath = joinPath(currentPath, name); loadFiles(); }
+
+function downloadFile(filePath) {
+  window.location = '/api/download?path=' + encodeURIComponent(filePath);
+}
+
+async function deleteItem(filePath, name) {
+  if (!confirm(`确定删除 "${name}"？`)) return;
+  await fetch('/api/delete', { method: 'DELETE', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ path: filePath }) });
+  loadFiles();
+}
+
+function showMkdir() {
+  document.getElementById('mkdirName').value = '';
+  document.getElementById('mkdirModal').classList.add('show');
+  setTimeout(() => document.getElementById('mkdirName').focus(), 50);
+}
+
+async function confirmMkdir() {
+  const name = document.getElementById('mkdirName').value.trim();
+  if (!name) return;
+  await fetch('/api/mkdir', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ path: joinPath(currentPath, name) }) });
+  closeModal('mkdirModal');
+  loadFiles();
+}
+
+let renameOldName = '';
+function showRename(name) {
+  renameOldName = name;
+  document.getElementById('renameName').value = name;
+  document.getElementById('renameModal').classList.add('show');
+  setTimeout(() => { const el = document.getElementById('renameName'); el.focus(); el.select(); }, 50);
+}
+
+async function confirmRename() {
+  const newName = document.getElementById('renameName').value.trim();
+  if (!newName || newName === renameOldName) { closeModal('renameModal'); return; }
+  await fetch('/api/rename', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({
+    from: joinPath(currentPath, renameOldName),
+    to: joinPath(currentPath, newName)
+  })});
+  closeModal('renameModal');
+  loadFiles();
+}
+
+function closeModal(id) { document.getElementById(id).classList.remove('show'); }
+
+async function uploadFiles(files) {
+  if (!files.length) return;
+  const prog = document.getElementById('uploadProgress');
+  prog.textContent = '上传中...';
+  const fd = new FormData();
+  for (const f of files) fd.append('files', f);
+  await fetch('/api/upload?path=' + encodeURIComponent(currentPath), { method: 'POST', body: fd });
+  prog.textContent = `已上传 ${files.length} 个文件`;
+  setTimeout(() => prog.textContent = '', 2000);
+  document.getElementById('uploadInput').value = '';
+  loadFiles();
+}
+
+// 点击背景关闭 modal
+document.querySelectorAll('.modal-bg').forEach(el => {
+  el.addEventListener('click', e => { if (e.target === el) el.classList.remove('show'); });
+});
+
+loadFiles();
+</script>
+</body>
+</html>
